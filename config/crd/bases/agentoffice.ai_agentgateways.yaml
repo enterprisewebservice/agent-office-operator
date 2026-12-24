@@ -462,6 +462,60 @@ spec:
 
                   Added in v1.7.86.
                 type: boolean
+              telemetry:
+                description: |-
+                  Telemetry sends what the gateway records about its agents (runs,
+                  tool calls, refusals, model use) to an OpenTelemetry collector over
+                  OTLP/HTTP, with OpenClaw's bundled exporter (diagnostics-otel). The
+                  record is written by the gateway, not by the agent, which is what
+                  makes it worth comparing with what the agent says about itself.
+
+                  Unset: the gateway's own settings are left as they are. Applied to a
+                  running gateway without replacing its pod.
+
+                  Added in v1.7.88.
+                properties:
+                  captureContent:
+                    description: |-
+                      CaptureContent adds prompts, answers, tool arguments and tool results
+                      to the spans. They can hold personal data and secrets: leave it off
+                      unless the collector is yours and its readers may see them.
+                    type: boolean
+                  enabled:
+                    default: true
+                    description: |-
+                      Enabled switches the export on or off. Off stops it and keeps the
+                      other fields.
+                    type: boolean
+                  endpoint:
+                    description: |-
+                      Endpoint is the base URL of an OTLP/HTTP receiver, for example
+                      "http://otel-collector.observability.svc:4318". The exporter adds
+                      /v1/traces, /v1/metrics and /v1/logs itself.
+                    pattern: ^https?://[^\s]+$
+                    type: string
+                  logs:
+                    description: Logs exports the gateway's log records. Off by default,
+                      see Metrics.
+                    type: boolean
+                  metrics:
+                    description: |-
+                      Metrics exports counters and durations. Off by default: a collector
+                      that only takes traces answers every metric batch with an error.
+                    type: boolean
+                  serviceName:
+                    description: |-
+                      ServiceName is the service.name of everything sent. Defaults to the
+                      gateway's name.
+                    type: string
+                  traces:
+                    default: true
+                    description: Traces exports one span per run, tool call and model
+                      call.
+                    type: boolean
+                required:
+                - endpoint
+                type: object
             type: object
           status:
             description: AgentGatewayStatus reflects observed state.

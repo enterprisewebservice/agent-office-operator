@@ -202,6 +202,19 @@ type AgentGatewaySpec struct {
 	// +optional
 	Hooks *HooksSpec `json:"hooks,omitempty"`
 
+	// Telemetry sends what the gateway records about its agents (runs,
+	// tool calls, refusals, model use) to an OpenTelemetry collector over
+	// OTLP/HTTP, with OpenClaw's bundled exporter (diagnostics-otel). The
+	// record is written by the gateway, not by the agent, which is what
+	// makes it worth comparing with what the agent says about itself.
+	//
+	// Unset: the gateway's own settings are left as they are. Applied to a
+	// running gateway without replacing its pod.
+	//
+	// Added in v1.7.88.
+	// +optional
+	Telemetry *TelemetrySpec `json:"telemetry,omitempty"`
+
 	// HTTP exposes optional gateway HTTP surfaces beyond the core
 	// WebSocket protocol.
 	// +optional
@@ -366,6 +379,54 @@ type HooksSpec struct {
 	// +optional
 	AllowRequestSessionKey bool `json:"allowRequestSessionKey,omitempty"`
 }
+
+// TelemetrySpec is where a gateway's OpenTelemetry data goes, and which.
+type TelemetrySpec struct {
+	// Enabled switches the export on or off. Off stops it and keeps the
+	// other fields.
+	// +kubebuilder:default=true
+	// +optional
+	Enabled *bool `json:"enabled,omitempty"`
+
+	// Endpoint is the base URL of an OTLP/HTTP receiver, for example
+	// "http://otel-collector.observability.svc:4318". The exporter adds
+	// /v1/traces, /v1/metrics and /v1/logs itself.
+	// +kubebuilder:validation:Pattern=`^https?://[^\s]+$`
+	Endpoint string `json:"endpoint"`
+
+	// ServiceName is the service.name of everything sent. Defaults to the
+	// gateway's name.
+	// +optional
+	ServiceName string `json:"serviceName,omitempty"`
+
+	// Traces exports one span per run, tool call and model call.
+	// +kubebuilder:default=true
+	// +optional
+	Traces *bool `json:"traces,omitempty"`
+
+	// Metrics exports counters and durations. Off by default: a collector
+	// that only takes traces answers every metric batch with an error.
+	// +optional
+	Metrics bool `json:"metrics,omitempty"`
+
+	// Logs exports the gateway's log records. Off by default, see Metrics.
+	// +optional
+	Logs bool `json:"logs,omitempty"`
+
+	// CaptureContent adds prompts, answers, tool arguments and tool results
+	// to the spans. They can hold personal data and secrets: leave it off
+	// unless the collector is yours and its readers may see them.
+	// +optional
+	CaptureContent bool `json:"captureContent,omitempty"`
+}
+
+// AgentGatewayConditionTelemetryConfigured reports whether spec.telemetry
+// is what the gateway runs with. True: Exporting or SwitchedOff. False:
+// RefusedByRuntime (the gateway's own config check refused the change,
+// nothing was written). It says what is configured, not that data arrives:
+// that is for the receiving side to notice. Absent while spec.telemetry is
+// unset.
+const AgentGatewayConditionTelemetryConfigured = "TelemetryConfigured"
 
 // AgentGatewayConditionHooksReady reports whether spec.hooks is in
 // effect on the gateway: True once the token Secret resolved and the

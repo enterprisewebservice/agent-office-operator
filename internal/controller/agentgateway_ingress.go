@@ -340,6 +340,8 @@ type runtimeDefaults struct {
 	// plugins.entries.memory-core.config.dreaming.enabled only while nobody
 	// has chosen.
 	DreamingEnabledWhenUnset *bool `json:"dreamingEnabledWhenUnset,omitempty"`
+	// Telemetry is the desired OpenTelemetry export. Nil: left alone.
+	Telemetry *runtimeTelemetry `json:"telemetry,omitempty"`
 	// ValidateCmd is run with OPENCLAW_CONFIG_PATH pointing at the
 	// candidate file; a non-zero exit keeps the live config untouched.
 	ValidateCmd []string `json:"validateCmd,omitempty"`
@@ -358,7 +360,8 @@ const defaultHeartbeatEvery = "0m"
 
 // runtimeDefaultsScript converges settings that the gateway applies by
 // itself when the file changes, so no pod is restarted for them:
-// gateway.trustedProxies, the heartbeat cadence and the dreaming switch.
+// gateway.trustedProxies, the heartbeat cadence, the dreaming switch and
+// the OpenTelemetry export.
 // (OpenClaw 2026.7.x restarts its gateway IN PROCESS for any gateway.*
 // change; later releases hot-reload the proxy list.)
 //
@@ -427,6 +430,39 @@ if (typeof D.dreamingEnabledWhenUnset === "boolean" && !(isObj(cfg.plugins) && c
       changed.push("plugins.entries.memory-core.config.dreaming.enabled");
     }
   }
+}
+
+// 4. OpenTelemetry export (spec.telemetry). The operator owns the keys it
+//    writes here; headers, sampling and intervals set by hand stay.
+if (isObj(D.telemetry)) {
+  const T = D.telemetry;
+  const before = JSON.stringify([cfg.diagnostics, cfg.plugins]);
+  const diagnostics = isObj(cfg.diagnostics) ? cfg.diagnostics : {};
+  const otel = isObj(diagnostics.otel) ? diagnostics.otel : {};
+  if (T.enabled) {
+    const plugins = isObj(cfg.plugins) ? cfg.plugins : {};
+    const entries = isObj(plugins.entries) ? plugins.entries : {};
+    const id = "diagnostics-otel";
+    entries[id] = { ...(isObj(entries[id]) ? entries[id] : {}), enabled: true };
+    plugins.entries = entries;
+    // An allow list names every plugin that may load; ours has to be on it.
+    if (Array.isArray(plugins.allow) && !plugins.allow.includes(id)) plugins.allow.push(id);
+    cfg.plugins = plugins;
+    diagnostics.enabled = true;
+    Object.assign(otel, {
+      enabled: true, endpoint: T.endpoint, protocol: "http/protobuf", serviceName: T.serviceName,
+      traces: T.traces, metrics: T.metrics, logs: T.logs,
+    });
+    if (T.captureContent) otel.captureContent = true;
+    else delete otel.captureContent;
+    diagnostics.otel = otel;
+    cfg.diagnostics = diagnostics;
+  } else if (otel.enabled) {
+    otel.enabled = false;
+    diagnostics.otel = otel;
+    cfg.diagnostics = diagnostics;
+  }
+  if (JSON.stringify([cfg.diagnostics, cfg.plugins]) !== before) changed.push("diagnostics.otel");
 }
 
 if (!changed.length) {
@@ -504,6 +540,7 @@ func (r *AgentGatewayReconciler) reconcileRuntimeDefaults(ctx context.Context, g
 		DreamingEnabledWhenUnset: &off,
 		ValidateCmd:              runtimeValidateCmd,
 	}
+	desired.Telemetry = desiredTelemetry(gw)
 	sources, discoverErr := r.discoverIngressSources(ctx)
 	if discoverErr == nil {
 		desired.TrustedProxies = append(append([]string{}, sources.Addresses...), loopbackProxies...)
@@ -526,6 +563,7 @@ func (r *AgentGatewayReconciler) reconcileRuntimeDefaults(ctx context.Context, g
 		// The runtime refused what the operator wanted to write. The live
 		// config is untouched; say so where a person will look.
 		log.Info("runtime defaults refused by the runtime; gateway config left as it was", "validator", truncate(result, 400))
+		setTelemetryCondition(gw, desired.Telemetry, true)
 		setCond(metav1.ConditionFalse, "RefusedByRuntime",
 			"the gateway's own config check refused the operator's change, so nothing was written: "+truncate(strings.TrimPrefix(result, "INVALID_CANDIDATE "), 300))
 		return
@@ -541,6 +579,7 @@ func (r *AgentGatewayReconciler) reconcileRuntimeDefaults(ctx context.Context, g
 		log.Info("runtime defaults reconcile: unexpected output", "out", truncate(result, 300))
 		return
 	}
+	setTelemetryCondition(gw, desired.Telemetry, false)
 
 	if discoverErr != nil {
 		setCond(metav1.ConditionFalse, "RoutersNotDetermined",
