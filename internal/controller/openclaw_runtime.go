@@ -109,6 +109,16 @@ func (v openclawVersion) String() string {
 // keyedRoster: the roster is `agents.entries`, not `agents.list`.
 func (v openclawVersion) keyedRoster() bool { return v.AtLeast(2026, 8, 1) }
 
+// telemetrySurvivesRestartInPlace: the OpenTelemetry export goes on after
+// the gateway restarts inside its own process. 2026.7.1 loses it (its
+// plugin registers no tracer provider at a second start in one process
+// and drops every span from then on, without a log line); 2026.10.33
+// keeps it. Both were tried on 28 Dec 2026. The releases between the two
+// were not run here and count as losing it: the answer to that, a real
+// restart, is always correct and only slower. An unknown version counts
+// as losing it for the same reason.
+func (v openclawVersion) telemetrySurvivesRestartInPlace() bool { return v.AtLeast(2026, 10, 33) }
+
 // gatewayOwnsAuthStore: the gateway is the only writer of sign-in state.
 // The sidecar must not touch SQLite, and `models auth list` cannot be
 // asked of a running gateway.

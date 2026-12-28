@@ -624,8 +624,10 @@ func agentRunningMessage(gwRef, profile, channelHint, mcpPending string) string 
 // orphaned its agents.list[] entry, its browser-proxy allowProfiles[]
 // entry, any bindings, and its whole workspace dir (the bug the
 // integration suite caught). Best-effort: returns errGatewayUnavailable
-// when the gateway or a ready pod is already gone (nothing left to
-// clean), so the finalizer can be removed without wedging deletion.
+// when the gateway is gone, going or suspended (nothing left to clean,
+// or no pod to clean in), so the finalizer can be removed without
+// wedging deletion, and errGatewayNotReady when the gateway stays but
+// has no ready pod at this moment, which the caller waits out.
 func (r *AgentWorkstationReconciler) deregisterSharedAgent(ctx context.Context, aw *agentofficev1alpha1.AgentWorkstation) error {
 	if aw.Spec.Runtime == nil || aw.Spec.Runtime.Shared == nil {
 		return nil // not a shared agent — nothing registered in a gateway
@@ -643,7 +645,12 @@ func (r *AgentWorkstationReconciler) deregisterSharedAgent(ctx context.Context, 
 	}
 	gwPod, err := r.findReadyGatewayPod(ctx, &gw)
 	if err != nil {
-		return errGatewayUnavailable // no ready pod to exec into
+		if gw.DeletionTimestamp.IsZero() && !gw.Spec.Suspend {
+			// The gateway stays and should be running: its container is
+			// being restarted or its pod replaced. The caller waits.
+			return errGatewayNotReady
+		}
+		return errGatewayUnavailable // going away, or stopped on purpose: no pod to exec into
 	}
 
 	// The tool servers this workstation had written go with it, unless

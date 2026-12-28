@@ -144,12 +144,13 @@ func gatewayEnv(hooksSecret *corev1.SecretKeySelector) []corev1.EnvVar {
 // restart)") instead of rebuilding itself inside the same process.
 const gatewayRestartSupervisorEnvVar = "OPENCLAW_SYSTEMD_UNIT"
 
-// gatewayRestartEnv makes a gateway that sends telemetry restart for
-// real: the process exits and the kubelet starts the container again.
+// gatewayRestartEnv makes a gateway that would lose its telemetry in a
+// restart in place restart for real: the process exits and the kubelet
+// starts the container again.
 //
-// Why. In a container OpenClaw is PID 1, so by itself it restarts in
-// place (SIGUSR1, "restart mode: in-process restart (container: use
-// in-process restart to keep PID 1 alive)"). Its telemetry plugin
+// Why. In a container OpenClaw restarts in place by itself (SIGUSR1,
+// "restart mode: in-process restart (container: use in-process restart
+// to keep PID 1 alive)"). In OpenClaw 2026.7.x the telemetry plugin
 // (diagnostics-otel) can start only once per process: every start
 // builds a new NodeSDK, NodeSDK.start() registers a global tracer
 // provider, @opentelemetry/api refuses a second registration in one
@@ -160,20 +161,94 @@ const gatewayRestartSupervisorEnvVar = "OPENCLAW_SYSTEMD_UNIT"
 // 2026.7.1 answered with a restart in place, and three gateways sent
 // nothing for 19 hours while their agents went on working.
 //
-// The kubelet is the supervisor here, so the marker tells the truth.
-// What it costs: such a restart takes the gateway away for the time a
-// container start takes (about half a minute) instead of about one
-// second, and the pod's restart count goes up by one each time. Only
-// gateways with telemetry pay that; the others keep the quick restart.
+// Tried on 28 Dec 2026 in a throwaway pod: two 2026.7.1 gateways, one
+// with this marker, the same restart-required change on both, a turn
+// before and turns after, spans counted at a collector inside the pod.
+// Without the marker the turns after the change sent 0 spans. With it
+// the container ended with exit code 0, the kubelet started it again,
+// and every later turn sent its spans, also after a second, a third
+// and a fourth such restart. The gateway finishes a running turn
+// before it exits, as it does before a restart in place, and that
+// turn's spans are sent before the exit. The commands this operator
+// runs inside the pod answer the same with and without the marker.
 //
+// What it costs. Such a restart takes the gateway away for about 6
+// seconds instead of under 1. The kubelet delays repeated restarts of
+// one container: a second one within ten minutes took about 18 seconds
+// and a third about 35, and the pod shows CrashLoopBackOff while it
+// waits, although nothing crashed. The pod's restart count goes up by
+// one each time.
+//
+// Only where it is needed. OpenClaw 2026.10.33 keeps its telemetry
+// over a restart in place (tried the same way), and there the marker
+// only costs: a warning at every start that no systemd answers, and a
+// container start of about 35 seconds where a restart in place takes
+// 10. So only versions before that one get it, and only with telemetry
+// on. A gateway moved to a newer image loses the marker by itself,
+// once its new pod has reported its version (see
+// gatewayKeepsTelemetryOverRestartInPlace).
+//
+// The kubelet is the supervisor here, so the marker tells the truth.
 // The value is the name OpenClaw would give systemctl for this
-// gateway's unit. Nothing calls systemctl on this path (the gateway
-// only exits); the name shows up in `openclaw gateway status` output.
-func gatewayRestartEnv(gw *agentofficev1alpha1.AgentGateway) []corev1.EnvVar {
+// gateway's unit. Nothing calls systemctl on this path in 2026.7.x
+// (the gateway only exits).
+func gatewayRestartEnv(image string, gw *agentofficev1alpha1.AgentGateway) []corev1.EnvVar {
 	if t := desiredTelemetry(gw); t == nil || !t.Enabled {
 		return nil
 	}
+	if gatewayKeepsTelemetryOverRestartInPlace(image, gw.Status.OpenClawVersion) {
+		return nil
+	}
 	return []corev1.EnvVar{{Name: gatewayRestartSupervisorEnvVar, Value: "kubelet-" + gw.Name}}
+}
+
+// gatewayKeepsTelemetryOverRestartInPlace decides, for the pod template
+// being built, whether the gateway's OpenClaw is one that needs no real
+// restart. Two things can name the version:
+//
+//   - reported, status.openclawVersion: read from /app/package.json in
+//     the running pod, so it is the truth, but about the pod that ran
+//     last, and empty before the first pod.
+//   - the image's tag: known before any pod exists and changed in the
+//     same step as the image, but only a name. A date used as a tag
+//     (2026.12.27) or a re-tagged mirror reads as a fixed release
+//     while holding an old one.
+//
+// The answer is yes only when everything that names a version names a
+// fixed one, and at least one does. Leaving the marker out wrongly is
+// the fault that stays silent; setting it wrongly costs seconds. The
+// price of this caution: a gateway that crosses 2026.10.33 by an image
+// change is rolled once more shortly after, when its new pod has
+// reported (the first pod still carries the marker, which is harmless
+// there), and a tag that names an old release keeps the marker however
+// new its content.
+func gatewayKeepsTelemetryOverRestartInPlace(image, reported string) bool {
+	known := false
+	for _, named := range []string{imageTag(image), reported} {
+		v, ok := parseOpenClawVersion(named)
+		if !ok {
+			continue
+		}
+		if !v.telemetrySurvivesRestartInPlace() {
+			return false
+		}
+		known = true
+	}
+	return known
+}
+
+// imageTag returns the tag of an image reference ("" when it has none
+// or is pinned by digest only): the part after the last colon, as long
+// as that colon is not the one of a registry port.
+func imageTag(image string) string {
+	if at := strings.Index(image, "@"); at >= 0 {
+		image = image[:at]
+	}
+	colon := strings.LastIndex(image, ":")
+	if colon < 0 || colon < strings.LastIndex(image, "/") {
+		return ""
+	}
+	return image[colon+1:]
 }
 
 // reloaderSecrets lists every Secret whose rotation must roll the
@@ -1059,7 +1134,7 @@ func gatewayContainers(image string, gw *agentofficev1alpha1.AgentGateway, token
 		Ports: []corev1.ContainerPort{{
 			Name: "gateway", ContainerPort: 18789, Protocol: corev1.ProtocolTCP,
 		}},
-		Env:          append(gatewayEnv(hooksSecret), gatewayRestartEnv(gw)...),
+		Env:          append(gatewayEnv(hooksSecret), gatewayRestartEnv(image, gw)...),
 		EnvFrom:      gatewayEnvFrom(gw, tokenSecretName, mcpExtraSecrets),
 		VolumeMounts: gatewayVolumeMounts(gw, attachedKBs),
 	}}

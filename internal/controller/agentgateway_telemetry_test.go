@@ -172,26 +172,71 @@ func TestTelemetry_Condition(t *testing.T) {
 	}
 }
 
-// A gateway that sends telemetry must restart as a new process: the
-// exporter starts once per process (see gatewayRestartEnv).
-func TestGatewayRestartEnv_ARealRestartOnlyWhereTelemetryIsOn(t *testing.T) {
+// A gateway that sends telemetry and runs an OpenClaw that loses it in a
+// restart in place must restart as a new process (see gatewayRestartEnv).
+// The images are the ones the trial of 28 Dec 2026 ran.
+func TestGatewayRestartEnv_ARealRestartOnlyWhereTelemetryWouldBeLost(t *testing.T) {
+	const (
+		old       = "quay.example/team/openclaw:v2026.7.1"
+		oldLibs   = "quay.example:8443/team/openclaw:v2026.7.1-python-libs"
+		fixed     = "quay.example/team/openclaw:v2026.10.33"
+		later     = "quay.example/team/openclaw:v2026.11.35"
+		between   = "quay.example/team/openclaw:v2026.9.5"
+		byDigest  = "quay.example/team/openclaw@sha256:165b4992f1b4"
+		ownTag    = "quay.example:8443/team/openclaw:stable"
+		telemetry = "http://otel:4318"
+	)
 	off := false
+	on := &agentofficev1alpha1.TelemetrySpec{Endpoint: telemetry}
+	const dateTag = "quay.example/team/openclaw:2026.12.27" // a build date used as a tag: reads as a fixed release
 	for name, tc := range map[string]struct {
-		spec *agentofficev1alpha1.TelemetrySpec
-		want bool
+		spec     *agentofficev1alpha1.TelemetrySpec
+		image    string
+		reported string // status.openclawVersion: what the last pod read from its own image
+		want     bool
 	}{
-		"no telemetry asked for":     {nil, false},
-		"telemetry switched off":     {&agentofficev1alpha1.TelemetrySpec{Enabled: &off, Endpoint: "http://otel:4318"}, false},
-		"telemetry on (the default)": {&agentofficev1alpha1.TelemetrySpec{Endpoint: "http://otel:4318"}, true},
+		"no telemetry asked for":                                   {nil, old, "", false},
+		"telemetry switched off":                                   {&agentofficev1alpha1.TelemetrySpec{Enabled: &off, Endpoint: telemetry}, old, "", false},
+		"2026.7.1 loses its telemetry":                             {on, old, "2026.7.1", true},
+		"2026.7.1, no pod has reported yet":                        {on, old, "", true},
+		"2026.7.1 with libraries, registry with a port":            {on, oldLibs, "2026.7.1", true},
+		"a release between the two was not tried: real restart":    {on, between, "2026.9.5", true},
+		"2026.10.33 keeps its telemetry":                           {on, fixed, "2026.10.33", false},
+		"2026.10.33, new gateway, no pod has reported yet":         {on, fixed, "", false},
+		"later releases too":                                       {on, later, "2026.11.35", false},
+		"image moved to 2026.10.33, the old pod's report stands":   {on, fixed, "2026.7.1", true},
+		"image moved back to 2026.7.1":                             {on, old, "2026.10.33", true},
+		"a date as a tag on an old release: the pod's word counts": {on, dateTag, "2026.7.1", true},
+		"pinned by digest: what the pod reported, old":             {on, byDigest, "2026.7.1", true},
+		"pinned by digest: what the pod reported, fixed":           {on, byDigest, "2026.10.33", false},
+		"a tag that names no version, nothing reported yet":        {on, ownTag, "", true},
+		"a tag that names no version, the pod reported fixed":      {on, ownTag, "2026.10.33", false},
 	} {
-		env := gatewayRestartEnv(gatewayWithTelemetry(tc.spec))
+		gw := gatewayWithTelemetry(tc.spec)
+		gw.Status.OpenClawVersion = tc.reported
+		env := gatewayRestartEnv(tc.image, gw)
 		if got := len(env) == 1 && env[0].Name == gatewayRestartSupervisorEnvVar && env[0].Value == "kubelet-newsroom-gateway"; got != tc.want {
 			t.Errorf("%s: env = %+v, want the supervisor marker: %v", name, env, tc.want)
 		}
 	}
 	// It must not push the image's own variables out of the list.
-	all := append(gatewayEnv(nil), gatewayRestartEnv(gatewayWithTelemetry(&agentofficev1alpha1.TelemetrySpec{Endpoint: "http://otel:4318"}))...)
+	all := append(gatewayEnv(nil), gatewayRestartEnv(old, gatewayWithTelemetry(on))...)
 	if !reflect.DeepEqual(all[:len(gatewayRuntimeEnv())], gatewayRuntimeEnv()) || all[len(all)-1].Name != gatewayRestartSupervisorEnvVar {
 		t.Errorf("runtime env must stay first and the marker last, got %+v", all)
+	}
+}
+
+func TestImageTag(t *testing.T) {
+	for image, want := range map[string]string{
+		"quay.example/team/openclaw:v2026.7.1":                  "v2026.7.1",
+		"quay.example:8443/team/openclaw:v2026.7.1-python-libs": "v2026.7.1-python-libs",
+		"quay.example:8443/team/openclaw":                       "",
+		"quay.example/team/openclaw@sha256:165b4992f1b4":        "",
+		"quay.example/team/openclaw:v2026.10.33@sha256:537c50":  "v2026.10.33",
+		"openclaw": "",
+	} {
+		if got := imageTag(image); got != want {
+			t.Errorf("imageTag(%q) = %q, want %q", image, got, want)
+		}
 	}
 }

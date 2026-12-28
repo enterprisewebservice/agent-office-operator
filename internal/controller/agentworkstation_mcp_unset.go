@@ -145,14 +145,18 @@ func (r *AgentWorkstationReconciler) reconcileMCPUnset(ctx context.Context, aw *
 	var failed []string
 	for _, name := range planMCPUnset(aw.Status.MCPServers, declared, elsewhere) {
 		out, err := r.execInPod(ctx, gwPod, []string{"openclaw", "mcp", "unset", name})
-		if err != nil && !mcpUnsetAlreadyGone(out, err) {
+		switch {
+		case err == nil:
+			log.Info("mcp server removed from the gateway's settings: no workstation declares it any more",
+				"name", name, "agent", aw.Name, "gateway", gateway)
+		case mcpUnsetAlreadyGone(out, err):
+			log.Info("mcp server was already gone from the gateway's settings; taken off this workstation's record",
+				"name", name, "agent", aw.Name, "gateway", gateway)
+		default:
 			failed = append(failed, name)
 			log.Info("could not remove mcp server from the gateway's settings; will retry",
 				"name", name, "agent", aw.Name, "err", truncate(err.Error(), 160))
-			continue
 		}
-		log.Info("mcp server removed from the gateway's settings: no workstation declares it any more",
-			"name", name, "agent", aw.Name, "gateway", gateway)
 	}
 	aw.Status.MCPServers = mcpServerNamesAfterUnset(declared, failed)
 	if len(failed) > 0 {

@@ -82,6 +82,50 @@ const awSharedGatewayFinalizer = "agentoffice.ai/shared-gateway-deregister"
 // dropped without blocking deletion forever.
 var errGatewayUnavailable = errors.New("shared gateway unavailable — nothing to de-register")
 
+// errGatewayNotReady signals that the gateway lives and should be running,
+// but none of its pods can be exec'd into right now: its container is
+// being restarted, or its pod is being replaced. That passes, so a
+// deletion waits for it (deregisterGrace) instead of walking away from
+// the agent's entries in the gateway's settings.
+//
+// It becomes a routine state with the supervisor marker (see
+// gatewayRestartEnv): OpenClaw 2026.7.x restarts for any change under
+// nodeHost, and every registration and removal of an agent makes one
+// (its browser profile joins or leaves
+// nodeHost.browserProxy.allowProfiles). In place that takes under a
+// second and the container stays ready. With the marker the container
+// ends and is away for 6 seconds or more, so of two agents removed in
+// one commit the second meets a gateway without a ready pod. Without
+// this wait its finalizer would simply be removed and the agent would
+// stay in the gateway's roster.
+var errGatewayNotReady = errors.New("shared gateway has no ready pod right now")
+
+// deregisterGrace is how long a deleted workstation waits for a gateway
+// that lives but is not ready, before its finalizer is removed without
+// cleanup. The kubelet delays the restart of a container by five
+// minutes at most, and a replaced pod is back within one or two. After
+// ten the gateway is down for another reason, and a deletion must not
+// hang on it for good.
+const deregisterGrace = 10 * time.Minute
+
+// deregisterShouldWait reports whether a workstation whose deletion was
+// asked for at deletedAt should still wait for its gateway at now.
+func deregisterShouldWait(deletedAt, now time.Time) bool {
+	return !deletedAt.IsZero() && now.Sub(deletedAt) < deregisterGrace
+}
+
+// everRegistered reports whether this workstation was ever written into
+// its gateway: only then is there something to de-register and
+// something worth waiting for. The phase alone cannot say, because it
+// goes back to Pending whenever the gateway pod is not ready.
+func everRegistered(aw *agentofficev1alpha1.AgentWorkstation) bool {
+	s := aw.Status
+	return s.Phase == agentofficev1alpha1.AgentWorkstationPhaseRunning ||
+		s.Phase == agentofficev1alpha1.AgentWorkstationPhaseCreating ||
+		s.GatewayEndpoint != "" || len(s.GatewayRegistrations) > 0 ||
+		len(s.Schedules) > 0 || len(s.MCPServers) > 0
+}
+
 // Reconcile registers the agent as a persona on its
 // runtime.shared.gatewayRef AgentGateway (reconcileSharedFull). On
 // delete, a finalizer de-registers it from that gateway — the same for
@@ -103,9 +147,16 @@ func (r *AgentWorkstationReconciler) Reconcile(ctx context.Context, req ctrl.Req
 	if !aw.DeletionTimestamp.IsZero() {
 		if controllerutil.ContainsFinalizer(&aw, awSharedGatewayFinalizer) {
 			if err := r.deregisterSharedAgent(ctx, &aw); err != nil {
-				if errors.Is(err, errGatewayUnavailable) {
+				switch {
+				case errors.Is(err, errGatewayNotReady) && everRegistered(&aw) && deregisterShouldWait(aw.DeletionTimestamp.Time, time.Now()):
+					log.Info("gateway not ready on delete; waiting for it before de-registering", "aw", aw.Name)
+					return ctrl.Result{RequeueAfter: 10 * time.Second}, nil
+				case errors.Is(err, errGatewayNotReady):
+					log.Info("gateway not ready on delete and nothing to wait for (never registered, or the grace period is over); removing the finalizer without de-registering",
+						"aw", aw.Name, "grace", deregisterGrace.String())
+				case errors.Is(err, errGatewayUnavailable):
 					log.Info("gateway gone on delete; nothing to de-register", "aw", aw.Name)
-				} else {
+				default:
 					log.Error(err, "de-register from shared gateway failed; will retry", "aw", aw.Name)
 					return ctrl.Result{RequeueAfter: 10 * time.Second}, nil
 				}
