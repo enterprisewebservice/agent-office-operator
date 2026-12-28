@@ -527,6 +527,15 @@ console.log("SEEDED dir=" + dir +
 		}
 	}
 
+	// 6a. A server this workstation wrote earlier and no longer declares
+	//     leaves the gateway's settings (agentworkstation_mcp_unset.go).
+	//     Runs with no servers declared too: that is the case it is for.
+	//     Non-fatal; a name that could not be removed stays on record and
+	//     is tried again on the next pass.
+	if err := r.reconcileMCPUnset(ctx, aw, gw.Name, gwPod, declaredMCPServerNames(aw)); err != nil {
+		log.Info("mcp servers unset partial (continuing)", "err", err, "aw", aw.Name)
+	}
+
 	// 6b. v1.5.0: render the per-agent KBS.md from spec.knowledgeBaseRefs.
 	//     The KB PVCs are mounted at the gateway level already (handled
 	//     by the AG reconciler's existing attachedKBs logic). What's
@@ -635,6 +644,13 @@ func (r *AgentWorkstationReconciler) deregisterSharedAgent(ctx context.Context, 
 	gwPod, err := r.findReadyGatewayPod(ctx, &gw)
 	if err != nil {
 		return errGatewayUnavailable // no ready pod to exec into
+	}
+
+	// The tool servers this workstation had written go with it, unless
+	// another workstation on the gateway declares them. Best effort: a
+	// leftover entry must not hold up the deletion.
+	if err := r.reconcileMCPUnset(ctx, aw, gwRef, gwPod, nil); err != nil {
+		logf.FromContext(ctx).Info("mcp servers of a deleted workstation not fully removed (continuing)", "err", err, "aw", aw.Name)
 	}
 
 	agentID := aw.Name
@@ -803,11 +819,10 @@ func truncate(s string, n int) string {
 // caller treats partial failure as non-fatal (the agent itself is
 // up regardless).
 //
-// Known limitation: removing an entry from spec.tools.mcpServers
-// does NOT call `openclaw mcp unset` — the entry stays in
-// openclaw.json until manually removed. Adding the unset path
-// requires tracking "what we previously set"; deferred until first
-// user request.
+// Removing an entry from spec.tools.mcpServers is handled by
+// reconcileMCPUnset (agentworkstation_mcp_unset.go), which keeps in
+// status.mcpServers what this workstation had written. Until then the
+// entry stayed in openclaw.json for good.
 func (r *AgentWorkstationReconciler) reconcileMCPServers(
 	ctx context.Context,
 	aw *agentofficev1alpha1.AgentWorkstation,

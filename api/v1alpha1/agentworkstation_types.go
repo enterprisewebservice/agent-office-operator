@@ -594,6 +594,13 @@ type AgentWorkstationStatus struct {
 	// +optional
 	Schedules []string `json:"schedules,omitempty"`
 
+	// MCPServers lists the tool server names (spec.tools.mcpServers) this
+	// workstation last had written into its gateway's settings, so a name
+	// taken out of spec is taken out of the gateway too -- unless another
+	// workstation on the same gateway still declares it.
+	// +optional
+	MCPServers []string `json:"mcpServers,omitempty"`
+
 	// GatewayRegistrationsHash fingerprints the registration set
 	// (name, readiness, tool count). When it changes the operator reloads
 	// the gateway's cached MCP runtimes so the agent re-lists its governed
