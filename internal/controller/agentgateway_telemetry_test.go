@@ -171,3 +171,27 @@ func TestTelemetry_Condition(t *testing.T) {
 		}
 	}
 }
+
+// A gateway that sends telemetry must restart as a new process: the
+// exporter starts once per process (see gatewayRestartEnv).
+func TestGatewayRestartEnv_ARealRestartOnlyWhereTelemetryIsOn(t *testing.T) {
+	off := false
+	for name, tc := range map[string]struct {
+		spec *agentofficev1alpha1.TelemetrySpec
+		want bool
+	}{
+		"no telemetry asked for":     {nil, false},
+		"telemetry switched off":     {&agentofficev1alpha1.TelemetrySpec{Enabled: &off, Endpoint: "http://otel:4318"}, false},
+		"telemetry on (the default)": {&agentofficev1alpha1.TelemetrySpec{Endpoint: "http://otel:4318"}, true},
+	} {
+		env := gatewayRestartEnv(gatewayWithTelemetry(tc.spec))
+		if got := len(env) == 1 && env[0].Name == gatewayRestartSupervisorEnvVar && env[0].Value == "kubelet-newsroom-gateway"; got != tc.want {
+			t.Errorf("%s: env = %+v, want the supervisor marker: %v", name, env, tc.want)
+		}
+	}
+	// It must not push the image's own variables out of the list.
+	all := append(gatewayEnv(nil), gatewayRestartEnv(gatewayWithTelemetry(&agentofficev1alpha1.TelemetrySpec{Endpoint: "http://otel:4318"}))...)
+	if !reflect.DeepEqual(all[:len(gatewayRuntimeEnv())], gatewayRuntimeEnv()) || all[len(all)-1].Name != gatewayRestartSupervisorEnvVar {
+		t.Errorf("runtime env must stay first and the marker last, got %+v", all)
+	}
+}

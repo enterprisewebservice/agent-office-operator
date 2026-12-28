@@ -136,6 +136,46 @@ func gatewayEnv(hooksSecret *corev1.SecretKeySelector) []corev1.EnvVar {
 	return env
 }
 
+// gatewayRestartSupervisorEnvVar is the marker OpenClaw reads to learn
+// that somebody outside restarts it. On Linux it is one of the hints of
+// detectRespawnSupervisor (src/infra/supervisor-markers.ts): with it, a
+// restart-required settings change makes the gateway shut down and exit
+// with code 0 ("restart mode: full process restart (supervisor
+// restart)") instead of rebuilding itself inside the same process.
+const gatewayRestartSupervisorEnvVar = "OPENCLAW_SYSTEMD_UNIT"
+
+// gatewayRestartEnv makes a gateway that sends telemetry restart for
+// real: the process exits and the kubelet starts the container again.
+//
+// Why. In a container OpenClaw is PID 1, so by itself it restarts in
+// place (SIGUSR1, "restart mode: in-process restart (container: use
+// in-process restart to keep PID 1 alive)"). Its telemetry plugin
+// (diagnostics-otel) can start only once per process: every start
+// builds a new NodeSDK, NodeSDK.start() registers a global tracer
+// provider, @opentelemetry/api refuses a second registration in one
+// process and keeps the first provider, and the plugin's own stop has
+// shut that one down. After a restart in place every span is dropped,
+// and nothing is logged. Seen on 27 Dec 2026: this operator rewrote
+// gateway.trustedProxies after the cluster's routers changed, OpenClaw
+// 2026.7.1 answered with a restart in place, and three gateways sent
+// nothing for 19 hours while their agents went on working.
+//
+// The kubelet is the supervisor here, so the marker tells the truth.
+// What it costs: such a restart takes the gateway away for the time a
+// container start takes (about half a minute) instead of about one
+// second, and the pod's restart count goes up by one each time. Only
+// gateways with telemetry pay that; the others keep the quick restart.
+//
+// The value is the name OpenClaw would give systemctl for this
+// gateway's unit. Nothing calls systemctl on this path (the gateway
+// only exits); the name shows up in `openclaw gateway status` output.
+func gatewayRestartEnv(gw *agentofficev1alpha1.AgentGateway) []corev1.EnvVar {
+	if t := desiredTelemetry(gw); t == nil || !t.Enabled {
+		return nil
+	}
+	return []corev1.EnvVar{{Name: gatewayRestartSupervisorEnvVar, Value: "kubelet-" + gw.Name}}
+}
+
 // reloaderSecrets lists every Secret whose rotation must roll the
 // gateway — the MCP credential Secrets plus the hooks token Secret —
 // deduplicated and sorted so the result is stable across reconciles.
@@ -1019,7 +1059,7 @@ func gatewayContainers(image string, gw *agentofficev1alpha1.AgentGateway, token
 		Ports: []corev1.ContainerPort{{
 			Name: "gateway", ContainerPort: 18789, Protocol: corev1.ProtocolTCP,
 		}},
-		Env:          gatewayEnv(hooksSecret),
+		Env:          append(gatewayEnv(hooksSecret), gatewayRestartEnv(gw)...),
 		EnvFrom:      gatewayEnvFrom(gw, tokenSecretName, mcpExtraSecrets),
 		VolumeMounts: gatewayVolumeMounts(gw, attachedKBs),
 	}}
