@@ -712,6 +712,15 @@ spec:
                   a request.
                 format: date-time
                 type: string
+              mcpServers:
+                description: |-
+                  MCPServers lists the tool server names (spec.tools.mcpServers) this
+                  workstation last had written into its gateway's settings, so a name
+                  taken out of spec is taken out of the gateway too -- unless another
+                  workstation on the same gateway still declares it.
+                items:
+                  type: string
+                type: array
               message:
                 description: Message is a human-readable detail accompanying Phase.
                 type: string
