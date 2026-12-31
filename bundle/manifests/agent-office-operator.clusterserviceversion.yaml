@@ -89,7 +89,7 @@ metadata:
     operators.operatorframework.io/project_layout: go.kubebuilder.io/v4
     repository: https://github.com/enterprisewebservice/agent-office-operator
     support: Red Hat Solution Architecture
-  name: agent-office-operator.v1.7.89
+  name: agent-office-operator.v1.7.90
   namespace: placeholder
 spec:
   apiservicedefinitions: {}
@@ -425,7 +425,7 @@ spec:
                   valueFrom:
                     fieldRef:
                       fieldPath: metadata.annotations['olm.targetNamespaces']
-                image: quay.io/dpeterso/agent-office-operator:v1.7.89
+                image: quay.io/dpeterso/agent-office-operator:v1.7.90
                 imagePullPolicy: Always
                 livenessProbe:
                   httpGet:
@@ -532,4 +532,4 @@ spec:
   provider:
     name: Red Hat Solution Architecture
     url: https://github.com/enterprisewebservice
-  version: 1.7.89
+  version: 1.7.90
