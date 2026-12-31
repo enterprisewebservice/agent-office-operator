@@ -27,6 +27,8 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+
+	agentofficev1alpha1 "github.com/enterprisewebservice/agent-office-operator/api/v1alpha1"
 )
 
 // --- where the routers reach pods from ------------------------------------
@@ -361,6 +363,77 @@ func TestRuntimeDefaults_AChoiceMadeByHandIsKept(t *testing.T) {
 	}
 	if v := dig(t, got, "plugins", "entries", "memory-core", "config", "dreaming", "enabled"); v != true {
 		t.Fatalf("a chosen dreaming setting was overwritten: %v", v)
+	}
+}
+
+// Who gets the word search: a gateway on the ChatGPT subscription whose
+// OpenClaw still fails the whole search when the embedding request fails.
+func TestMemorySearchProviderDefault(t *testing.T) {
+	sub, key := agentofficev1alpha1.ModelAuthModeSubscription, agentofficev1alpha1.ModelAuthModeAPIKey
+	for _, c := range []struct {
+		name, version, want string
+		mode                agentofficev1alpha1.ModelAuthMode
+	}{
+		{"subscription on 2026.7.1", "2026.7.1", "none", sub},
+		{"an API key has embeddings", "2026.7.1", "", key},
+		{"2026.8.1 falls back by itself and refuses the old name", "2026.8.1", "", sub},
+		{"so does 2026.10.33", "2026.10.33", "", sub},
+		{"unknown version: which name is right is not known", "", "", sub},
+	} {
+		v, _ := parseOpenClawVersion(c.version)
+		if got := memorySearchProviderDefault(c.mode, v); got != c.want {
+			t.Errorf("%s: %q, want %q", c.name, got, c.want)
+		}
+	}
+}
+
+func TestRuntimeDefaults_MemorySearchByWords(t *testing.T) {
+	want := wantedDefaults("10.129.2.2", "127.0.0.1", "::1")
+	_, converged, _ := runRuntimeDefaults(t, seededGatewayConfig(), want)
+
+	// Not asked for (an API key, a newer OpenClaw): nothing is written.
+	if marker, _, _ := runRuntimeDefaults(t, converged, want); marker != "NO_CHANGE" {
+		t.Fatalf("marker = %q", marker)
+	}
+
+	want.MemorySearchProviderWhenUnset = "none"
+	marker, got, _ := runRuntimeDefaults(t, converged, want)
+	if marker != "RECONCILED_RUNTIME changed=agents.defaults.memorySearch.provider" {
+		t.Fatalf("this one setting and nothing else: %q", marker)
+	}
+	if v := dig(t, got, "agents", "defaults", "memorySearch", "provider"); v != "none" {
+		t.Fatalf("memorySearch.provider = %v", v)
+	}
+	if again, _, _ := runRuntimeDefaults(t, got, want); again != "NO_CHANGE" {
+		t.Fatalf("second pass: %q", again)
+	}
+	delete(got["agents"].(map[string]interface{})["defaults"].(map[string]interface{}), "memorySearch")
+	if !reflect.DeepEqual(got, converged) {
+		t.Fatalf("something else moved:\n got %v\nwant %v", got, converged)
+	}
+}
+
+func TestRuntimeDefaults_MemorySearchChosenByHandIsKept(t *testing.T) {
+	want := wantedDefaults("10.129.2.2", "127.0.0.1", "::1")
+	want.MemorySearchProviderWhenUnset = "none"
+	for name, chosen := range map[string]map[string]interface{}{
+		"another provider": {"provider": "ollama", "model": "qwen3-embedding:0.6b"},
+		"switched off":     {"enabled": false},
+	} {
+		cfg := seededGatewayConfig()
+		cfg["agents"].(map[string]interface{})["defaults"].(map[string]interface{})["memorySearch"] = chosen
+		marker, got, _ := runRuntimeDefaults(t, cfg, want)
+		if strings.Contains(marker, "memorySearch") || !reflect.DeepEqual(dig(t, got, "agents", "defaults", "memorySearch"), interface{}(chosen)) {
+			t.Errorf("%s: %q, now %v", name, marker, dig(t, got, "agents", "defaults", "memorySearch"))
+		}
+	}
+
+	// A block that chooses something else keeps it beside the provider.
+	cfg := seededGatewayConfig()
+	cfg["agents"].(map[string]interface{})["defaults"].(map[string]interface{})["memorySearch"] = map[string]interface{}{"extraPaths": []interface{}{"style"}}
+	_, got, _ := runRuntimeDefaults(t, cfg, want)
+	if v := dig(t, got, "agents", "defaults", "memorySearch"); !reflect.DeepEqual(v, map[string]interface{}{"extraPaths": []interface{}{"style"}, "provider": "none"}) {
+		t.Fatalf("memorySearch = %v", v)
 	}
 }
 

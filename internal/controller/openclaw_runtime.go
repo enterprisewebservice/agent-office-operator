@@ -109,6 +109,14 @@ func (v openclawVersion) String() string {
 // keyedRoster: the roster is `agents.entries`, not `agents.list`.
 func (v openclawVersion) keyedRoster() bool { return v.AtLeast(2026, 8, 1) }
 
+// memorySearchFallsBackToWords: with no embedding provider configured, a
+// memory_search whose embedding request fails is answered from the words
+// instead of failing, and the setting is `memory.search.provider`. Both
+// came with 2026.8.1 (the manuals of 2026.7.1, 2026.8.1 and 2026.10.33);
+// before it the setting is `agents.defaults.memorySearch.provider`, and
+// each version refuses the other's name.
+func (v openclawVersion) memorySearchFallsBackToWords() bool { return v.AtLeast(2026, 8, 1) }
+
 // telemetrySurvivesRestartInPlace: the OpenTelemetry export goes on after
 // the gateway restarts inside its own process. 2026.7.1 loses it (its
 // plugin registers no tracer provider at a second start in one process

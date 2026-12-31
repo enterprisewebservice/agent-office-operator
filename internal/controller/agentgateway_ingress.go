@@ -340,6 +340,10 @@ type runtimeDefaults struct {
 	// plugins.entries.memory-core.config.dreaming.enabled only while nobody
 	// has chosen.
 	DreamingEnabledWhenUnset *bool `json:"dreamingEnabledWhenUnset,omitempty"`
+	// MemorySearchProviderWhenUnset is written to
+	// agents.defaults.memorySearch.provider only while nobody has chosen.
+	// Empty: left alone (see memorySearchProviderDefault).
+	MemorySearchProviderWhenUnset string `json:"memorySearchProviderWhenUnset,omitempty"`
 	// Telemetry is the desired OpenTelemetry export. Nil: left alone.
 	Telemetry *runtimeTelemetry `json:"telemetry,omitempty"`
 	// ValidateCmd is run with OPENCLAW_CONFIG_PATH pointing at the
@@ -358,10 +362,33 @@ type runtimeDefaults struct {
 // either key, is left alone.
 const defaultHeartbeatEvery = "0m"
 
+// memorySearchProviderDefault is how agents search their own notes
+// (memory_search) on a gateway where nobody has chosen: "none", which is
+// OpenClaw's name for searching by words, without embeddings. Empty means
+// the setting is left alone.
+//
+// OpenClaw asks OpenAI for embeddings unless told otherwise, and the
+// ChatGPT/Codex subscription covers chat only. Up to 2026.7.x the refused
+// request fails the whole search: on the two newsroom gateways every
+// search by an agent that had notes failed, about a thousand between
+// August and December 2026, and the notes were never found. From 2026.8.1
+// OpenClaw answers from the words by itself when the request fails, and
+// the setting has moved to memory.search.provider. So nothing is written
+// there: the old name would make the runtime refuse the whole file. For
+// the same reason nothing is written while the version is unknown.
+//
+// A gateway that pays by API key has embeddings and keeps them.
+func memorySearchProviderDefault(mode agentofficev1alpha1.ModelAuthMode, v openclawVersion) string {
+	if mode != agentofficev1alpha1.ModelAuthModeSubscription || v.IsZero() || v.memorySearchFallsBackToWords() {
+		return ""
+	}
+	return "none"
+}
+
 // runtimeDefaultsScript converges settings that the gateway applies by
 // itself when the file changes, so no pod is restarted for them:
-// gateway.trustedProxies, the heartbeat cadence, the dreaming switch and
-// the OpenTelemetry export.
+// gateway.trustedProxies, the heartbeat cadence, the dreaming switch, the
+// memory search and the OpenTelemetry export.
 // (OpenClaw 2026.7.x restarts its gateway IN PROCESS for any gateway.*
 // change; later releases hot-reload the proxy list.)
 //
@@ -432,7 +459,21 @@ if (typeof D.dreamingEnabledWhenUnset === "boolean" && !(isObj(cfg.plugins) && c
   }
 }
 
-// 4. OpenTelemetry export (spec.telemetry). The operator owns the keys it
+// 4. Memory search, only while unset and only on a gateway that has
+//    agents. A search somebody switched off has no provider to choose, and
+//    an agent's own memorySearch block wins over this one.
+if (D.memorySearchProviderWhenUnset && isObj(cfg.agents)) {
+  const defaults = isObj(cfg.agents.defaults) ? cfg.agents.defaults : {};
+  const ms = isObj(defaults.memorySearch) ? defaults.memorySearch : {};
+  if (ms.provider === undefined && ms.enabled !== false) {
+    ms.provider = D.memorySearchProviderWhenUnset;
+    defaults.memorySearch = ms;
+    cfg.agents.defaults = defaults;
+    changed.push("agents.defaults.memorySearch.provider");
+  }
+}
+
+// 5. OpenTelemetry export (spec.telemetry). The operator owns the keys it
 //    writes here; headers, sampling and intervals set by hand stay.
 if (isObj(D.telemetry)) {
   const T = D.telemetry;
@@ -535,10 +576,14 @@ func (r *AgentGatewayReconciler) reconcileRuntimeDefaults(ctx context.Context, g
 	}
 
 	off := false
+	version := resolveOpenClawVersion(pod, func(cmd []string) (string, error) {
+		return r.execInGatewayPod(ctx, pod, cmd)
+	})
 	desired := runtimeDefaults{
-		HeartbeatEveryWhenUnset:  defaultHeartbeatEvery,
-		DreamingEnabledWhenUnset: &off,
-		ValidateCmd:              runtimeValidateCmd,
+		HeartbeatEveryWhenUnset:       defaultHeartbeatEvery,
+		DreamingEnabledWhenUnset:      &off,
+		MemorySearchProviderWhenUnset: memorySearchProviderDefault(resolveModelAuthMode(gw), version),
+		ValidateCmd:                   runtimeValidateCmd,
 	}
 	desired.Telemetry = desiredTelemetry(gw)
 	sources, discoverErr := r.discoverIngressSources(ctx)
